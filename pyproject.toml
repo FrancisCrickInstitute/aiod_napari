@@ -27,7 +27,7 @@ classifiers = [
 ]
 requires-python = ">=3.11,<3.13"
 dependencies = [
-    "numpy<2",
+    "numpy",
     "qtpy",
     "scikit-image>0.20",
     "platformdirs",
@@ -39,7 +39,7 @@ dependencies = [
     "tabulate",
     "glasbey",
     "dask-image",
-    "aiod_utils>=0.2",
+    "aiod_utils>=0.3",
     "aiod_registry>=0.2",
 ]
 
@@ -49,6 +49,9 @@ documentation = "https://franciscrickinstitute.github.io/aiod_docs/sections/fron
 source = "https://github.com/FrancisCrickInstitute/aiod_napari"
 
 [project.optional-dependencies]
+# NOTE: Segment-Flow's model envs must carry the same extra
+# or runs on these formats fail inside the pipeline.
+bioformats = ["aiod_utils[bioformats]"]
 # Keep to allow for pip install -e ".[testing]"
 testing = [
     "tox",
