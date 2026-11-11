@@ -241,8 +241,9 @@ Images can also be opened, or dragged into napari as normal. The selection will 
             "",
         )  # type: ignore
         if fnames != []:
-            self.update_file_count(paths=fnames)
-            self.view_images(imgs_to_load=fnames)
+            paths = aiod_io.dedupe_filesets(fnames)
+            self.update_file_count(paths=paths)
+            self.view_images(imgs_to_load=paths)
 
     def browse_imgs_dir(self):
         """
@@ -254,7 +255,9 @@ Images can also be opened, or dragged into napari as normal. The selection will 
             self, caption="Select image directory", directory=None
         )
         if result != "":
-            all_paths = list(Path(result).glob("*"))
+            # A binary-only OME-TIFF fileset (companion plus a file per
+            # channel) is one image, not one per file
+            all_paths = aiod_io.dedupe_filesets(Path(result).glob("*"))
             self.update_file_count(paths=all_paths)
             self.view_images(imgs_to_load=all_paths)
 

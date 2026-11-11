@@ -1,13 +1,12 @@
 import importlib.util
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from aiod_napari.io import (
+    ENTRY_POINT_KEY,
     bioio_reader,
     get_bioio_reader,
-    safe_image_id,
 )
 
 
@@ -241,16 +240,37 @@ def test_bioio_reader_ome_tiff_layer_name(tmp_path):
     assert metadata["name"] == "test_multi_ext"
 
 
-@pytest.mark.parametrize(
-    "filename,expected_stem,expected_ext",
-    [
-        ("cells.ome.tiff", "cells", ".ome.tiff"),
-        ("cells.tif", "cells", ".tif"),
-        # No installed reader plugin advertises this, so it falls back
-        ("cells.madeupformat", "cells", ".madeupformat"),
-        ("cells_no_extension", "cells_no_extension", ""),
-    ],
-)
-def test_safe_image_id(filename, expected_stem, expected_ext):
-    image_id = safe_image_id(Path("/some/dir") / filename)
-    assert (image_id.stem, image_id.ext) == (expected_stem, expected_ext)
+@pytest.mark.parametrize("filename", ["table.csv", "notes.json", "readme.txt"])
+def test_get_bioio_reader_never_uses_bioio_detection(tmp_path, monkeypatch, filename):
+    # The catch-all filename pattern hands us every file; bioio's own
+    # detection would probe Bio-Formats for these and start the JVM
+    from bioio import BioImage
+
+    def fail(*args, **kwargs):
+        raise AssertionError("bioio's own plugin detection was used")
+
+    monkeypatch.setattr(BioImage, "determine_plugin", staticmethod(fail))
+    test_file = tmp_path / filename
+    test_file.write_text("a,b\n")
+    assert get_bioio_reader(test_file) is None
+
+
+def test_bioio_reader_member_is_named_and_keyed_by_its_companion(
+    binary_only_fileset,
+):
+    members, companion = binary_only_fileset
+    # Without the bioformats extra (as in this env) the member reads alone,
+    # with a warning, but it still stands for the same image as the companion
+    with pytest.warns(UserWarning, match=companion.name):
+        _, metadata, _ = assert_valid_napari_layer_data(bioio_reader(members[1]))
+    assert metadata["name"] == "data"
+    assert metadata["metadata"][ENTRY_POINT_KEY] == companion
+    assert metadata["metadata"]["path"] == members[1]
+
+
+def test_bioio_reader_plain_file_is_its_own_entry_point(tmp_path):
+    test_data = np.random.randint(0, 255, size=(10, 10), dtype=np.uint8)
+    test_file = create_test_image(tmp_path, "cells.ome.tiff", test_data)
+    _, metadata, _ = assert_valid_napari_layer_data(bioio_reader(test_file))
+    assert metadata["name"] == "cells"
+    assert metadata["metadata"][ENTRY_POINT_KEY] == test_file

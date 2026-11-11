@@ -15,6 +15,7 @@ import pytest
 from aiod_utils.io import get_image_id
 from napari.layers import Image
 
+from aiod_napari.io import ENTRY_POINT_KEY
 from aiod_napari.utils import (
     find_image_layer,
     get_image_layer_path,
@@ -89,6 +90,21 @@ class TestFindImageLayer:
         viewer.add_layer(layer)
         layer.name = "whatever the user typed"
         assert find_image_layer(viewer, path) is layer
+
+    def test_member_layer_is_found_by_its_fileset_entry_point(
+        self, make_napari_viewer_proxy
+    ):
+        # A member of a binary-only fileset reads as the whole fileset, so it
+        # must be found (and not reloaded) by the companion that stands for it
+        viewer = make_napari_viewer_proxy()
+        member = Path("/data/t0001_Ch1.tif")
+        companion = Path("/data/data.companion.ome")
+        layer = make_layer("data", path=member, metadata_path=member)
+        layer.metadata[ENTRY_POINT_KEY] = companion
+        viewer.add_layer(layer)
+        assert get_image_layer_path(layer) == companion
+        assert find_image_layer(viewer, companion) is layer
+        assert find_image_layer(viewer, member) is None
 
     def test_returns_none_when_absent(self, make_napari_viewer_proxy):
         viewer = make_napari_viewer_proxy()
@@ -176,3 +192,38 @@ class TestDataWidgetRegistration:
         layer = make_layer("cells", metadata_path=path)
         data_widget.on_layer_removed(types.SimpleNamespace(value=layer))
         assert data_widget.image_path_dict == {}
+
+    @pytest.mark.parametrize("dialog", ["dir", "files"])
+    def test_selection_loads_a_fileset_once(
+        self, data_widget, monkeypatch, binary_only_fileset, dialog
+    ):
+        # One image per fileset, keyed by its companion, rather than one full
+        # read of the whole fileset per member file
+        import aiod_napari.inference.data_selection as data_selection
+
+        members, companion = binary_only_fileset
+        plain = companion.parent / "plain.png"
+        selected = [*members, companion, plain]
+        monkeypatch.setattr(
+            data_selection.QFileDialog,
+            "getExistingDirectory",
+            staticmethod(lambda *a, **k: str(companion.parent)),
+        )
+        monkeypatch.setattr(
+            data_selection.QFileDialog,
+            "getOpenFileNames",
+            staticmethod(lambda *a, **k: ([str(p) for p in selected], "")),
+        )
+        counted, loaded = [], []
+        monkeypatch.setattr(
+            data_widget, "update_file_count", lambda paths: counted.extend(paths)
+        )
+        monkeypatch.setattr(
+            data_widget, "view_images", lambda imgs_to_load: loaded.extend(imgs_to_load)
+        )
+        plain.write_bytes(b"")
+        if dialog == "dir":
+            data_widget.browse_imgs_dir()
+        else:
+            data_widget.browse_imgs_files()
+        assert sorted(counted) == sorted(loaded) == sorted([companion, plain])
