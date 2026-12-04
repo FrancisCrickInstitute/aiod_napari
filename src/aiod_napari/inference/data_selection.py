@@ -337,14 +337,18 @@ Images can also be opened, or dragged into napari as normal. The selection will 
 
         # Load each image in a separate thread, connecting error handler per-worker
         # so we know which path failed and can clean up _pending_paths accurately.
+        # Handlers go in _connect, which also starts the worker: an errored
+        # handler connected later would leave thread_worker's own re-raise in
+        # place, and the user would see each error twice
         for fpath in imgs_to_load:
-            worker = _load_image(fpath)
-            worker.returned.connect(self._add_image)
-            worker.finished.connect(self._finished_loading)
-            worker.errored.connect(
-                lambda exc, p=Path(fpath): self._on_load_error(exc, p)
+            _load_image(
+                fpath,
+                _connect={
+                    "returned": self._add_image,
+                    "finished": self._finished_loading,
+                    "errored": lambda exc, p=Path(fpath): self._on_load_error(exc, p),
+                },
             )
-            worker.start()
         # NOTE: This does not work well for a directory of large images on a remote directory
         # But that would trigger loading GBs into memory over network, which is...undesirable
         self.loading_txt = f" (loading {len(imgs_to_load)} image{'s' if len(imgs_to_load) > 1 else ''}...)"

@@ -327,3 +327,29 @@ class TestLayersSharingAnImage:
         viewer.add_layer(make_layer("stack", path=tmp_path / "folder"))
         assert widget.image_path_dict == {}
         assert len(messages) == 1
+
+
+def test_failed_load_is_reported_once(make_napari_viewer_proxy, qtbot, monkeypatch):
+    # pytest-qt fails the test on any exception re-raised in the main thread,
+    # which is how thread_worker reports errors nothing else handles
+    import aiod_napari.inference.data_selection as data_selection
+    from aiod_napari.inference.data_selection import DataWidget
+
+    widget = DataWidget(make_napari_viewer_proxy())
+    widget.parent = types.SimpleNamespace(
+        subwidgets={"nxf": types.SimpleNamespace(all_loaded=False)}
+    )
+    errors = []
+    monkeypatch.setattr("napari.utils.notifications.show_error", errors.append)
+
+    def fail(path):
+        raise ValueError("unreadable")
+
+    monkeypatch.setattr(data_selection.aiod_io, "load_image", fail)
+    path = Path("/data/cells.tif")
+    widget.update_file_count(paths=[path])
+    widget.view_images(imgs_to_load=[path])
+    qtbot.waitUntil(lambda: widget.load_img_counter == 1, timeout=5000)
+    assert len(errors) == 1
+    assert "unreadable" in errors[0]
+    assert widget._pending_paths == {}
