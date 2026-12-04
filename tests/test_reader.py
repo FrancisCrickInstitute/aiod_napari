@@ -256,16 +256,28 @@ def test_get_bioio_reader_never_uses_bioio_detection(tmp_path, monkeypatch, file
 
 
 def test_bioio_reader_member_is_named_and_keyed_by_its_companion(
-    binary_only_fileset,
+    binary_only_fileset, without_bioformats
 ):
     members, companion = binary_only_fileset
-    # Without the bioformats extra (as in this env) the member reads alone,
-    # with a warning, but it still stands for the same image as the companion
+    # Without the bioformats extra the member reads alone, with a warning, but
+    # it still stands for the same image as the companion
     with pytest.warns(UserWarning, match=companion.name):
         _, metadata, _ = assert_valid_napari_layer_data(bioio_reader(members[1]))
-    assert metadata["name"] == "data"
+    # Named by the companion's Image Name, not its fixed file name
+    assert metadata["name"] == "Position 1"
     assert metadata["metadata"][ENTRY_POINT_KEY] == companion
     assert metadata["metadata"]["path"] == members[1]
+
+
+def test_bioio_reader_member_reads_the_whole_fileset_with_the_extra(
+    binary_only_fileset,
+):
+    pytest.importorskip("bioio_bioformats")
+    members, companion = binary_only_fileset
+    data, metadata, _ = assert_valid_napari_layer_data(bioio_reader(members[1]))
+    assert metadata["metadata"][ENTRY_POINT_KEY] == companion
+    # Read alone, member 1 holds only 2s
+    assert np.unique(np.asarray(data)).tolist() == [1, 2]
 
 
 def test_bioio_reader_plain_file_is_its_own_entry_point(tmp_path):
