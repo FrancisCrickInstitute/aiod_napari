@@ -286,3 +286,19 @@ def test_bioio_reader_plain_file_is_its_own_entry_point(tmp_path):
     _, metadata, _ = assert_valid_napari_layer_data(bioio_reader(test_file))
     assert metadata["name"] == "cells"
     assert metadata["metadata"][ENTRY_POINT_KEY] == test_file
+
+
+def test_bioio_reader_loads_when_ome_metadata_cannot_be_built(tmp_path, monkeypatch):
+    # OME-Zarr readers raise ValueError for e.g. big-endian pixels, and the
+    # layer must still load
+    from bioio import BioImage
+
+    def fail(self):
+        raise ValueError("Unsupported dtype '>u2' for Pixels.type")
+
+    monkeypatch.setattr(BioImage, "ome_metadata", property(fail))
+    test_file = create_test_image(
+        tmp_path, "cells.tif", np.zeros((10, 10), dtype=np.uint8)
+    )
+    _, metadata, _ = assert_valid_napari_layer_data(bioio_reader(test_file))
+    assert metadata["metadata"]["bioio_metadata"]["ome"] is None

@@ -65,7 +65,9 @@ def prepare_bioio_as_napari_layer(bioio_img, path):
             "dtype": bioio_img.dtype,
         },
     }
-    with contextlib.suppress(NotImplementedError):
+    # OME-Zarr readers raise ValueError when they can't build OME metadata
+    # (e.g. big-endian pixels, non-schema values), which the layer can do without
+    with contextlib.suppress(NotImplementedError, ValueError):
         layer_attributes["metadata"]["bioio_metadata"]["ome"] = bioio_img.ome_metadata
     # NOTE: https://github.com/bioio-devs/bioio/issues/25 issue for adding units
     with contextlib.suppress(NotImplementedError):
