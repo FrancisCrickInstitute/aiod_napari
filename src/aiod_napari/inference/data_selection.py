@@ -181,7 +181,21 @@ Images can also be opened, or dragged into napari as normal. The selection will 
             # Insert into the overall dict of images and their paths (if path is present)
             # This will be None when we are viewing arrays loaded separately from napari
             if img_path is not None:
-                self._register_path(img_path)
+                shown = [
+                    layer
+                    for layer in self.viewer.layers
+                    if layer is not event.value
+                    and isinstance(layer, Image)
+                    and get_image_layer_path(layer) == img_path
+                ]
+                if shown:
+                    # e.g. two files of one dataset dropped, each read as all of it
+                    show_info(
+                        f"Layer '{event.value.name}' shows the same image as "
+                        f"'{shown[0].name}' ({img_path}), so it is segmented once."
+                    )
+                else:
+                    self._register_path(img_path)
             # Then update the counts of files (and their types) with the extra image
             self.update_file_count()
             # Switch flag to signify the image has been loaded
@@ -198,7 +212,12 @@ Images can also be opened, or dragged into napari as normal. The selection will 
 
         Returns whether the path was added.
         """
-        key = aiod_io.get_image_id(img_path)
+        try:
+            key = aiod_io.get_image_id(img_path)
+        except ValueError as e:
+            # e.g. a plain folder napari's builtin reader stacked
+            show_info(f"Cannot add {img_path}: {e}")
+            return False
         existing = self.image_path_dict.get(key)
         if existing is not None and existing != img_path:
             show_info(
@@ -222,9 +241,11 @@ Images can also be opened, or dragged into napari as normal. The selection will 
             # is keyed the same way going out as it was coming in
             # (other data will have a source)
             img_path = get_image_layer_path(event.value)
-            # Remove from the list of images
-            if img_path is not None:
-                self.image_path_dict.pop(aiod_io.get_image_id(img_path), None)
+            # Keep the image while another layer still shows it
+            if img_path is not None and find_image_layer(self.viewer, img_path) is None:
+                self.image_path_dict = {
+                    k: v for k, v in self.image_path_dict.items() if v != img_path
+                }
             # Update file count with image removed
             self.update_file_count()
 
@@ -241,9 +262,7 @@ Images can also be opened, or dragged into napari as normal. The selection will 
             "",
         )  # type: ignore
         if fnames != []:
-            paths = aiod_io.dedupe_filesets(fnames)
-            self.update_file_count(paths=paths)
-            self.view_images(imgs_to_load=paths)
+            self._load_selection(aiod_io.group_images(fnames))
 
     def browse_imgs_dir(self):
         """
@@ -255,11 +274,22 @@ Images can also be opened, or dragged into napari as normal. The selection will 
             self, caption="Select image directory", directory=None
         )
         if result != "":
-            # A binary-only OME-TIFF fileset (companion plus a file per
-            # channel) is one image, not one per file
-            all_paths = aiod_io.dedupe_filesets(Path(result).glob("*"))
-            self.update_file_count(paths=all_paths)
-            self.view_images(imgs_to_load=all_paths)
+            self._load_selection(aiod_io.images_in_folder(result))
+
+    def _load_selection(self, groups: aiod_io.ImageGroups):
+        """Load the images a selection holds, and say which files were skipped."""
+        # Hidden files (e.g. .DS_Store) are skipped without a mention
+        skipped = [
+            f"{p.name} ({reason})"
+            for p, reason in groups.skipped.items()
+            if not p.name.startswith(".")
+        ]
+        if skipped:
+            shown = ", ".join(skipped[:5])
+            more = f" and {len(skipped) - 5} more" if len(skipped) > 5 else ""
+            show_info(f"Skipped {len(skipped)} file(s): {shown}{more}")
+        self.update_file_count(paths=groups.images)
+        self.view_images(imgs_to_load=groups.images)
 
     def view_images(self, imgs_to_load: list[Path | str] | None = None):
         """
@@ -491,9 +521,7 @@ Images can also be opened, or dragged into napari as normal. The selection will 
         return {"img_paths": img_paths}
 
     def load_config(self, config):
-        img_paths = config["img_paths"]
-        self.update_file_count(paths=img_paths)
-        self.view_images(imgs_to_load=img_paths)
+        self._load_selection(aiod_io.group_images(config["img_paths"]))
 
     def specify_url(self):
         """

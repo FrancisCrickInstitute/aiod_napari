@@ -50,6 +50,12 @@ contributions:
       filename_patterns:
       - '*'
       accepts_directories: false
+    # For OME-Zarr folders. npe2 offers it for every folder (napari/npe2#155),
+    # so napari asks which reader to use; we decline anything but .zarr
+    - command: aiod-napari.bioio_reader
+      filename_patterns:
+      - '*.zarr'
+      accepts_directories: true
   writers:
     - command: aiod-napari.rle_writer
       layer_types:
