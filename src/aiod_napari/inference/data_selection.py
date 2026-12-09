@@ -21,7 +21,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from aiod_napari.io import prepare_bioio_as_napari_layer
+from aiod_napari.io import AXES_KEY, prepare_bioio_as_napari_layer
 from aiod_napari.utils import (
     find_image_layer,
     format_tooltip,
@@ -436,6 +436,7 @@ Images can also be opened, or dragged into napari as normal. The selection will 
                 continue
             new_dims = Dimensions(axes, layer.data.shape)
             layer.metadata["dimensions"] = new_dims
+            layer.metadata[AXES_KEY] = axes
             if feedback_dims is None:
                 feedback_dims = new_dims
             patched += 1

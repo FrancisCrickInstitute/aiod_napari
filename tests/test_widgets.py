@@ -415,3 +415,75 @@ class TestInfoWindow:
         qtbot.addWidget(window)
 
         assert window.info_label.toPlainText() == content
+
+
+class TestMaskLayersMatchImageAxes:
+    """
+    Mask layers must have the image layer's axes. Readers differ on size-1
+    axes (Bio-Formats keeps T=1, others drop it), so the image's dimensions
+    alone don't say which axes its layer has.
+    """
+
+    ZYX = (8, 16, 16)
+
+    @pytest.fixture(
+        params=[
+            # Bio-Formats: T=1 kept
+            ((1, 3, *ZYX), "TCZYX", (1, 1, *ZYX)),
+            # Other readers: T=1 dropped
+            ((3, *ZYX), "CZYX", (1, *ZYX)),
+            # Loaded before the axes were recorded: guessed from the dimensions
+            ((3, *ZYX), None, (1, *ZYX)),
+        ],
+        ids=["T-kept", "T-dropped", "no-axes"],
+    )
+    def image(self, request, inference_widget_minimal, monkeypatch):
+        from aiod_napari.io import AXES_KEY
+
+        viewer, widget, tmp_path = inference_widget_minimal
+        data_shape, axes, mask_shape = request.param
+        img_path = tmp_path / "vol.tif"
+        img_path.touch()
+        viewer.add_image(np.zeros(data_shape, dtype=np.uint8), name="vol")
+        viewer.layers["vol"].metadata = {
+            "path": img_path,
+            "dimensions": Dimensions(dims="TCZYX", shape=(1, 3, *self.ZYX)),
+        }
+        if axes is not None:
+            viewer.layers["vol"].metadata[AXES_KEY] = axes
+        layer_name = "vol_masks_test"
+        monkeypatch.setattr(widget, "get_img_mask_preps", lambda *a, **kw: None)
+        widget.img_mask_info = _make_img_mask_info(img_path, layer_name, None)
+        return viewer, widget, layer_name, mask_shape
+
+    def test_placeholder_mask_layer(self, image, monkeypatch):
+        viewer, widget, layer_name, mask_shape = image
+        monkeypatch.setattr(
+            widget, "_get_final_mask_name", lambda *a, **kw: "nonexistent_mask.rle"
+        )
+        widget.create_mask_layers()
+        assert viewer.layers[layer_name].data.shape == mask_shape
+
+    def test_finished_mask_layer(self, image, monkeypatch):
+        # Models write spatial-only masks
+        viewer, widget, layer_name, mask_shape = image
+        (widget.subwidgets["nxf"].mask_dir_path / "final.rle").touch()
+        monkeypatch.setattr(
+            widget, "_get_final_mask_name", lambda *a, **kw: "final.rle"
+        )
+        monkeypatch.setattr(
+            widget,
+            "_load_mask_file",
+            lambda fpath: (np.ones(self.ZYX, dtype=np.uint16), {"metadata": {}}),
+        )
+        widget.create_mask_layers()
+        assert viewer.layers[layer_name].data.shape == mask_shape
+
+
+def test_reader_records_the_layer_axes(binary_only_fileset, without_bioformats):
+    from aiod_napari.io import AXES_KEY, bioio_reader
+
+    members, _ = binary_only_fileset
+    with pytest.warns(UserWarning):
+        data, attrs, _ = bioio_reader(members[0])[0]
+    assert len(attrs["metadata"][AXES_KEY]) == data.ndim

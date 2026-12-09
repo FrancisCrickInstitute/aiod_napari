@@ -24,7 +24,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from aiod_napari.io import ENTRY_POINT_KEY
+from aiod_napari.io import AXES_KEY, ENTRY_POINT_KEY
 
 # Qt's default link blue is hard to read against napari's dark theme. The colour
 # must be inlined on each anchor: napari's app-wide stylesheet takes precedence
@@ -163,6 +163,22 @@ def get_image_layer_path(img_layer: Image, warn: bool = False) -> Path | None:
             )
         return
     return Path(img_path)
+
+
+def get_layer_axes(layer) -> str | None:
+    """
+    The axis letters of ``layer.data`` (e.g. "CZYX"), or None if unknown.
+
+    Our reader and the axes override record them. Otherwise they are guessed
+    from the image's dimensions, keeping Y, X and any axis longer than 1.
+    """
+    metadata = layer.metadata or {}
+    axes = metadata.get(AXES_KEY)
+    if axes is None and (dims := metadata.get("dimensions")) is not None:
+        axes = "".join(d for d in dims.order if d in "YX" or getattr(dims, d, 1) > 1)
+    if axes is None or len(axes) != layer.data.ndim:
+        return None
+    return axes
 
 
 def find_image_layer(viewer, img_path: Path) -> Image | None:

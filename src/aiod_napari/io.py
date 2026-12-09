@@ -12,6 +12,10 @@ from bioio_base.reader import Reader
 # but e.g. a binary-only OME-TIFF member reads as its entire fileset, so the
 # fileset's companion stands for it
 ENTRY_POINT_KEY = "fileset_entry_point"
+# Layer metadata key for the axis letters of the layer's data (e.g. "CZYX").
+# Readers differ on size-1 axes (Bio-Formats keeps T=1, others drop it), so
+# they can't be inferred from the image's dimensions
+AXES_KEY = "axes"
 
 
 def get_bioio_reader(path: str | Path):
@@ -55,6 +59,7 @@ def prepare_bioio_as_napari_layer(bioio_img, path):
         "metadata": {
             "path": path,
             ENTRY_POINT_KEY: entry_point,
+            AXES_KEY: dim_order,
             "bioio_metadata": {
                 "standard": bioio_img.standard_metadata,
                 "ome": None,
