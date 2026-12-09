@@ -15,6 +15,7 @@ import pytest
 from aiod_utils.io import get_image_id
 from napari.layers import Image
 
+from aiod_napari.inference import data_selection
 from aiod_napari.io import ENTRY_POINT_KEY
 from aiod_napari.utils import (
     find_image_layer,
@@ -133,9 +134,7 @@ class TestDataWidgetRegistration:
     def data_widget(self, make_napari_viewer_proxy):
         # DataWidget alone, so these do not depend on the Segment-Flow
         # submodule being checked out (which the full Inference widget needs)
-        from aiod_napari.inference.data_selection import DataWidget
-
-        return DataWidget(make_napari_viewer_proxy())
+        return data_selection.DataWidget(make_napari_viewer_proxy())
 
     def test_same_stem_different_extension_both_kept(self, data_widget):
         tif, png = Path("/data/cells.tif"), Path("/data/cells.png")
@@ -170,11 +169,9 @@ class TestDataWidgetRegistration:
     def test_pathless_layers_are_skipped(self, make_napari_viewer_proxy):
         # An array added straight to the viewer has no file behind it, so there
         # is no image_id to key it by - it must be skipped, not crash the widget
-        from aiod_napari.inference.data_selection import DataWidget
-
         viewer = make_napari_viewer_proxy()
         viewer.add_layer(make_layer("just an array"))
-        widget = DataWidget(viewer)
+        widget = data_selection.DataWidget(viewer)
         assert widget.image_path_dict == {}
 
     def test_registration_keys_by_image_id(self, data_widget):
@@ -200,8 +197,6 @@ class TestDataWidgetRegistration:
         # One image per fileset, keyed by its companion, rather than one full
         # read of the whole fileset per member file. Non-images are skipped
         # with one message, which leaves out hidden files
-        import aiod_napari.inference.data_selection as data_selection
-
         members, companion = binary_only_fileset
         folder = companion.parent
         plain, notes, ds_store = (
@@ -242,8 +237,6 @@ class TestDataWidgetRegistration:
     def test_zarr_folder_selected_in_the_folder_dialog_is_one_image(
         self, data_widget, monkeypatch, tmp_path
     ):
-        import aiod_napari.inference.data_selection as data_selection
-
         store = tmp_path / "img.zarr"
         store.mkdir()
         (store / "zarr.json").write_text("{}")
@@ -266,11 +259,8 @@ class TestLayersSharingAnImage:
 
     @pytest.fixture
     def viewer_and_widget(self, make_napari_viewer_proxy, monkeypatch):
-        import aiod_napari.inference.data_selection as data_selection
-        from aiod_napari.inference.data_selection import DataWidget
-
         viewer = make_napari_viewer_proxy()
-        widget = DataWidget(viewer)
+        widget = data_selection.DataWidget(viewer)
         # on_layer_added flags the Nextflow subwidget of the full plugin
         widget.parent = types.SimpleNamespace(
             subwidgets={"nxf": types.SimpleNamespace(all_loaded=False)}
@@ -332,10 +322,7 @@ class TestLayersSharingAnImage:
 def test_failed_load_is_reported_once(make_napari_viewer_proxy, qtbot, monkeypatch):
     # pytest-qt fails the test on any exception re-raised in the main thread,
     # which is how thread_worker reports errors nothing else handles
-    import aiod_napari.inference.data_selection as data_selection
-    from aiod_napari.inference.data_selection import DataWidget
-
-    widget = DataWidget(make_napari_viewer_proxy())
+    widget = data_selection.DataWidget(make_napari_viewer_proxy())
     widget.parent = types.SimpleNamespace(
         subwidgets={"nxf": types.SimpleNamespace(all_loaded=False)}
     )
