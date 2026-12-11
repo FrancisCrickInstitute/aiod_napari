@@ -288,8 +288,11 @@ Images can also be opened, or dragged into napari as normal. The selection will 
             shown = ", ".join(skipped[:5])
             more = f" and {len(skipped) - 5} more" if len(skipped) > 5 else ""
             show_info(f"Skipped {len(skipped)} file(s): {shown}{more}")
-        self.update_file_count(paths=groups.images)
-        self.view_images(imgs_to_load=groups.images)
+        # Already-shown images would be staged as pending but never loaded,
+        # so they'd stay counted after their layer is removed
+        to_load = [p for p in groups.images if find_image_layer(self.viewer, p) is None]
+        self.update_file_count(paths=to_load)
+        self.view_images(imgs_to_load=to_load)
 
     def view_images(self, imgs_to_load: list[Path | str] | None = None):
         """

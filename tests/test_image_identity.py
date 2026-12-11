@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from aiod_utils.io import get_image_id
+from aiod_utils.io import ImageGroups, get_image_id
 from napari.layers import Image
 
 from aiod_napari.inference import data_selection
@@ -323,6 +323,18 @@ class TestLayersSharingAnImage:
         viewer.add_layer(make_layer("cells", path=Path("/b/cells.tif")))
         assert list(widget.image_path_dict.values()) == [Path("/b/cells.tif")]
         assert "segmented once" in messages[0]
+
+    def test_reselecting_a_shown_image_does_not_keep_it_counted(
+        self, viewer_and_widget
+    ):
+        viewer, widget, _ = viewer_and_widget
+        path = Path("/a/cells.tif")
+        layer = make_layer("cells", path=path)
+        viewer.add_layer(layer)
+        widget._load_selection(ImageGroups(images=[path], skipped={}))
+        viewer.layers.remove(layer)
+        assert widget._pending_paths == {}
+        assert widget.img_counts.text() == widget.init_file_msg
 
     def test_layer_without_an_image_id_is_skipped_with_a_message(
         self, viewer_and_widget, tmp_path
