@@ -487,3 +487,18 @@ def test_reader_records_the_layer_axes(binary_only_fileset, without_bioformats):
     with pytest.warns(UserWarning):
         data, attrs, _ = bioio_reader(members[0])[0]
     assert len(attrs["metadata"][AXES_KEY]) == data.ndim
+
+
+def test_axes_override_replaces_the_reader_axes(inference_widget_minimal):
+    # The override exists to correct axes the reader got wrong, so it must
+    # win over the axes the reader recorded, which mask code reads first
+    from aiod_napari.io import AXES_KEY
+    from aiod_napari.utils import get_layer_axes
+
+    viewer, widget, _ = inference_widget_minimal
+    layer = viewer.add_image(np.zeros((3, 4, 8, 8), dtype=np.uint8), name="vol")
+    layer.metadata[AXES_KEY] = "CZYX"
+    data_widget = widget.subwidgets["data"]
+    data_widget.axes_override_edit.setText("ZCYX")
+    data_widget.on_apply_axes_override()
+    assert get_layer_axes(layer) == "ZCYX"
