@@ -269,6 +269,31 @@ def test_bioio_reader_member_is_named_and_keyed_by_its_companion(
     assert metadata["metadata"]["path"] == members[1]
 
 
+def test_bioio_reader_loads_a_member_whose_companion_has_no_image_id(
+    tmp_path, without_bioformats
+):
+    # Without the extra, .ome is not a known extension (only .companion.ome
+    # is), so the companion it names has no image ID
+    import tifffile
+
+    companion = tmp_path / "meta.ome"
+    companion.write_text("")
+    member = tmp_path / "t0001_Ch1.tif"
+    tifffile.imwrite(
+        member,
+        np.zeros((8, 8), dtype=np.uint16),
+        description=(
+            '<OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06">'
+            f'<BinaryOnly MetadataFile="{companion.name}" UUID="urn:uuid:0"/></OME>'
+        ),
+        metadata=None,
+    )
+    with pytest.warns(UserWarning, match=companion.name):
+        _, metadata, _ = assert_valid_napari_layer_data(bioio_reader(member))
+    assert metadata["name"] == "meta"
+    assert metadata["metadata"][ENTRY_POINT_KEY] == companion
+
+
 def test_bioio_reader_member_reads_the_whole_fileset_with_the_extra(
     binary_only_fileset,
 ):

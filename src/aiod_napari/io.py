@@ -52,8 +52,15 @@ def prepare_bioio_as_napari_layer(bioio_img, path):
     # Keys are valid napari Layer constructor arguments
     # on scale values: https://github.com/napari/napari/issues/6968
     entry_point = aiod_utils.io.fileset_entry_point(path)
+    # A file can read fine yet have no image ID, e.g. a binary-only member
+    # whose companion isn't named .companion.ome, read without Bio-Formats.
+    # Naming the layer is not worth failing the load over
+    try:
+        name = aiod_utils.io.get_image_id(entry_point).stem
+    except ValueError:
+        name = entry_point.stem
     layer_attributes = {
-        "name": aiod_utils.io.get_image_id(entry_point).stem,
+        "name": name,
         "rgb": aiod_utils.io.guess_rgba(bioio_img),
         "scale": [getattr(bioio_img.scale, d) or 1 for d in dim_order if d != "S"],
         "metadata": {
