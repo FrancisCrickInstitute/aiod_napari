@@ -309,6 +309,21 @@ class TestLayersSharingAnImage:
         viewer.layers.remove(refused)
         assert list(widget.image_path_dict.values()) == [Path("/a/cells.tif")]
 
+    def test_reopening_a_refused_image_selects_it_once_the_clash_is_gone(
+        self, viewer_and_widget
+    ):
+        # The refused /b layer stays in the viewer unselected; opening /b again
+        # after /a is gone must select it, not say it is already segmented
+        viewer, widget, messages = viewer_and_widget
+        kept = make_layer("cells", path=Path("/a/cells.tif"))
+        viewer.add_layer(kept)
+        viewer.add_layer(make_layer("cells", path=Path("/b/cells.tif")))
+        viewer.layers.remove(kept)
+        messages.clear()
+        viewer.add_layer(make_layer("cells", path=Path("/b/cells.tif")))
+        assert list(widget.image_path_dict.values()) == [Path("/b/cells.tif")]
+        assert "segmented once" in messages[0]
+
     def test_layer_without_an_image_id_is_skipped_with_a_message(
         self, viewer_and_widget, tmp_path
     ):

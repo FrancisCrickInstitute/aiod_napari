@@ -188,14 +188,14 @@ Images can also be opened, or dragged into napari as normal. The selection will 
                     and isinstance(layer, Image)
                     and get_image_layer_path(layer) == img_path
                 ]
-                if shown:
+                # Registered even when shown: the other layer's path may have
+                # been refused, and re-registering a selected path is a no-op
+                if self._register_path(img_path) and shown:
                     # e.g. two files of one dataset dropped, each read as all of it
                     show_info(
                         f"Layer '{event.value.name}' shows the same image as "
                         f"'{shown[0].name}' ({img_path}), so it is segmented once."
                     )
-                else:
-                    self._register_path(img_path)
             # Then update the counts of files (and their types) with the extra image
             self.update_file_count()
             # Switch flag to signify the image has been loaded
