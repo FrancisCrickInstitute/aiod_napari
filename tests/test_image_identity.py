@@ -12,9 +12,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from aiod_utils.io import get_image_id
+from aiod_utils.io import ImageGroups, get_image_id
 from napari.layers import Image
 
+from aiod_napari.inference import data_selection
+from aiod_napari.io import ENTRY_POINT_KEY
 from aiod_napari.utils import (
     find_image_layer,
     get_image_layer_path,
@@ -90,6 +92,21 @@ class TestFindImageLayer:
         layer.name = "whatever the user typed"
         assert find_image_layer(viewer, path) is layer
 
+    def test_member_layer_is_found_by_its_fileset_entry_point(
+        self, make_napari_viewer_proxy
+    ):
+        # A member of a binary-only fileset reads as the whole fileset, so it
+        # must be found (and not reloaded) by the companion that stands for it
+        viewer = make_napari_viewer_proxy()
+        member = Path("/data/t0001_Ch1.tif")
+        companion = Path("/data/data.companion.ome")
+        layer = make_layer("data", path=member, metadata_path=member)
+        layer.metadata[ENTRY_POINT_KEY] = companion
+        viewer.add_layer(layer)
+        assert get_image_layer_path(layer) == companion
+        assert find_image_layer(viewer, companion) is layer
+        assert find_image_layer(viewer, member) is None
+
     def test_returns_none_when_absent(self, make_napari_viewer_proxy):
         viewer = make_napari_viewer_proxy()
         assert find_image_layer(viewer, Path("/data/missing.tif")) is None
@@ -117,9 +134,7 @@ class TestDataWidgetRegistration:
     def data_widget(self, make_napari_viewer_proxy):
         # DataWidget alone, so these do not depend on the Segment-Flow
         # submodule being checked out (which the full Inference widget needs)
-        from aiod_napari.inference.data_selection import DataWidget
-
-        return DataWidget(make_napari_viewer_proxy())
+        return data_selection.DataWidget(make_napari_viewer_proxy())
 
     def test_same_stem_different_extension_both_kept(self, data_widget):
         tif, png = Path("/data/cells.tif"), Path("/data/cells.png")
@@ -154,11 +169,9 @@ class TestDataWidgetRegistration:
     def test_pathless_layers_are_skipped(self, make_napari_viewer_proxy):
         # An array added straight to the viewer has no file behind it, so there
         # is no image_id to key it by - it must be skipped, not crash the widget
-        from aiod_napari.inference.data_selection import DataWidget
-
         viewer = make_napari_viewer_proxy()
         viewer.add_layer(make_layer("just an array"))
-        widget = DataWidget(viewer)
+        widget = data_selection.DataWidget(viewer)
         assert widget.image_path_dict == {}
 
     def test_registration_keys_by_image_id(self, data_widget):
@@ -176,3 +189,194 @@ class TestDataWidgetRegistration:
         layer = make_layer("cells", metadata_path=path)
         data_widget.on_layer_removed(types.SimpleNamespace(value=layer))
         assert data_widget.image_path_dict == {}
+
+    @pytest.mark.parametrize("dialog", ["dir", "files"])
+    def test_selection_loads_a_fileset_once(
+        self, data_widget, monkeypatch, binary_only_fileset, dialog
+    ):
+        # One image per fileset, keyed by its companion, rather than one full
+        # read of the whole fileset per member file. Non-images are skipped
+        # with one message, which leaves out hidden files
+        members, companion = binary_only_fileset
+        folder = companion.parent
+        plain, notes, ds_store = (
+            folder / "plain.png",
+            folder / "notes.txt",
+            folder / ".DS_Store",
+        )
+        for f in (plain, notes, ds_store):
+            f.write_bytes(b"")
+        selected = [*members, companion, plain, notes, ds_store]
+        monkeypatch.setattr(
+            data_selection.QFileDialog,
+            "getExistingDirectory",
+            staticmethod(lambda *a, **k: str(folder)),
+        )
+        monkeypatch.setattr(
+            data_selection.QFileDialog,
+            "getOpenFileNames",
+            staticmethod(lambda *a, **k: ([str(p) for p in selected], "")),
+        )
+        counted, loaded, messages = [], [], []
+        monkeypatch.setattr(
+            data_widget, "update_file_count", lambda paths: counted.extend(paths)
+        )
+        monkeypatch.setattr(
+            data_widget, "view_images", lambda imgs_to_load: loaded.extend(imgs_to_load)
+        )
+        monkeypatch.setattr(data_selection, "show_info", messages.append)
+        if dialog == "dir":
+            data_widget.browse_imgs_dir()
+        else:
+            data_widget.browse_imgs_files()
+        assert sorted(counted) == sorted(loaded) == sorted([companion, plain])
+        assert len(messages) == 1
+        assert "notes.txt" in messages[0]
+        assert ".DS_Store" not in messages[0]
+
+    def test_zarr_folder_selected_in_the_folder_dialog_is_one_image(
+        self, data_widget, monkeypatch, tmp_path
+    ):
+        store = tmp_path / "img.zarr"
+        store.mkdir()
+        (store / "zarr.json").write_text("{}")
+        monkeypatch.setattr(
+            data_selection.QFileDialog,
+            "getExistingDirectory",
+            staticmethod(lambda *a, **k: str(store)),
+        )
+        loaded = []
+        monkeypatch.setattr(data_widget, "update_file_count", lambda paths: None)
+        monkeypatch.setattr(
+            data_widget, "view_images", lambda imgs_to_load: loaded.extend(imgs_to_load)
+        )
+        data_widget.browse_imgs_dir()
+        assert loaded == [store]
+
+
+class TestLayersSharingAnImage:
+    """Two layers can show one image, e.g. two members of a fileset dropped."""
+
+    @pytest.fixture
+    def viewer_and_widget(self, make_napari_viewer_proxy, monkeypatch):
+        viewer = make_napari_viewer_proxy()
+        widget = data_selection.DataWidget(viewer)
+        # on_layer_added flags the Nextflow subwidget of the full plugin
+        widget.parent = types.SimpleNamespace(
+            subwidgets={"nxf": types.SimpleNamespace(all_loaded=False)}
+        )
+        messages = []
+        monkeypatch.setattr(data_selection, "show_info", messages.append)
+        return viewer, widget, messages
+
+    def member_layer(self, member, companion):
+        layer = make_layer(member.stem, path=member, metadata_path=member)
+        layer.metadata[ENTRY_POINT_KEY] = companion
+        return layer
+
+    def test_second_member_is_not_registered_again(
+        self, viewer_and_widget, binary_only_fileset
+    ):
+        viewer, widget, messages = viewer_and_widget
+        members, companion = binary_only_fileset
+        for member in members:
+            viewer.add_layer(self.member_layer(member, companion))
+        assert list(widget.image_path_dict.values()) == [companion]
+        assert len(messages) == 1
+        assert str(companion) in messages[0]
+
+    def test_members_shown_before_the_widget_opens_are_ready_to_run(
+        self, make_napari_viewer_proxy, binary_only_fileset
+    ):
+        # Both layers register the companion; that must not read as an image
+        # still loading, or run_pipeline waits for a load that never comes
+        members, companion = binary_only_fileset
+        viewer = make_napari_viewer_proxy()
+        for member in members:
+            viewer.add_layer(self.member_layer(member, companion))
+        widget = data_selection.DataWidget(viewer)
+        assert list(widget.image_path_dict.values()) == [companion]
+        assert widget.existing_loaded
+
+    def test_image_stays_selected_until_its_last_layer_is_removed(
+        self, viewer_and_widget, binary_only_fileset
+    ):
+        viewer, widget, _ = viewer_and_widget
+        members, companion = binary_only_fileset
+        first, second = (self.member_layer(m, companion) for m in members)
+        viewer.add_layer(first)
+        viewer.add_layer(second)
+        viewer.layers.remove(first)
+        assert list(widget.image_path_dict.values()) == [companion]
+        viewer.layers.remove(second)
+        assert widget.image_path_dict == {}
+
+    def test_removing_a_refused_duplicate_keeps_the_original(self, viewer_and_widget):
+        # /b/cells.tif shares an image ID with /a/cells.tif, so it was refused;
+        # removing its layer must not drop /a/cells.tif from the selection
+        viewer, widget, _ = viewer_and_widget
+        kept = make_layer("cells", path=Path("/a/cells.tif"))
+        refused = make_layer("cells", path=Path("/b/cells.tif"))
+        viewer.add_layer(kept)
+        viewer.add_layer(refused)
+        viewer.layers.remove(refused)
+        assert list(widget.image_path_dict.values()) == [Path("/a/cells.tif")]
+
+    def test_reopening_a_refused_image_selects_it_once_the_clash_is_gone(
+        self, viewer_and_widget
+    ):
+        # The refused /b layer stays in the viewer unselected; opening /b again
+        # after /a is gone must select it, not say it is already segmented
+        viewer, widget, messages = viewer_and_widget
+        kept = make_layer("cells", path=Path("/a/cells.tif"))
+        viewer.add_layer(kept)
+        viewer.add_layer(make_layer("cells", path=Path("/b/cells.tif")))
+        viewer.layers.remove(kept)
+        messages.clear()
+        viewer.add_layer(make_layer("cells", path=Path("/b/cells.tif")))
+        assert list(widget.image_path_dict.values()) == [Path("/b/cells.tif")]
+        assert "segmented once" in messages[0]
+
+    def test_reselecting_a_shown_image_does_not_keep_it_counted(
+        self, viewer_and_widget
+    ):
+        viewer, widget, _ = viewer_and_widget
+        path = Path("/a/cells.tif")
+        layer = make_layer("cells", path=path)
+        viewer.add_layer(layer)
+        widget._load_selection(ImageGroups(images=[path], skipped={}))
+        viewer.layers.remove(layer)
+        assert widget._pending_paths == {}
+        assert widget.img_counts.text() == widget.init_file_msg
+
+    def test_layer_without_an_image_id_is_skipped_with_a_message(
+        self, viewer_and_widget, tmp_path
+    ):
+        # e.g. a plain folder napari's builtin reader stacked
+        viewer, widget, messages = viewer_and_widget
+        viewer.add_layer(make_layer("stack", path=tmp_path / "folder"))
+        assert widget.image_path_dict == {}
+        assert len(messages) == 1
+
+
+def test_failed_load_is_reported_once(make_napari_viewer_proxy, qtbot, monkeypatch):
+    # pytest-qt fails the test on any exception re-raised in the main thread,
+    # which is how thread_worker reports errors nothing else handles
+    widget = data_selection.DataWidget(make_napari_viewer_proxy())
+    widget.parent = types.SimpleNamespace(
+        subwidgets={"nxf": types.SimpleNamespace(all_loaded=False)}
+    )
+    errors = []
+    monkeypatch.setattr("napari.utils.notifications.show_error", errors.append)
+
+    def fail(path):
+        raise ValueError("unreadable")
+
+    monkeypatch.setattr(data_selection.aiod_io, "load_image", fail)
+    path = Path("/data/cells.tif")
+    widget.update_file_count(paths=[path])
+    widget.view_images(imgs_to_load=[path])
+    qtbot.waitUntil(lambda: widget.load_img_counter == 1, timeout=5000)
+    assert len(errors) == 1
+    assert "unreadable" in errors[0]
+    assert widget._pending_paths == {}

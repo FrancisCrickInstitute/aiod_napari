@@ -21,7 +21,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from aiod_napari.io import prepare_bioio_as_napari_layer
+from aiod_napari.io import AXES_KEY, prepare_bioio_as_napari_layer
 from aiod_napari.utils import (
     find_image_layer,
     format_tooltip,
@@ -68,26 +68,17 @@ Images can also be opened, or dragged into napari as normal. The selection will 
         # Paths queued for loading but not yet successfully added to the viewer
         self._pending_paths: dict[aiod_io.ImageId, Path] = {}
         # Do a quick check to see if the user has added any images already
-        counter = 0
-        if self.viewer.layers:
-            for img_layer in self.viewer.layers:
-                if isinstance(img_layer, Image):
-                    img_path = get_image_layer_path(img_layer)
-                    # None for layers with no file behind them, e.g. arrays
-                    # added to the viewer directly
-                    if img_path is None:
-                        continue
-                    if self._register_path(img_path):
-                        counter += 1
-
-        # If all pre-existing image layers have been added, set loaded flag
-        # Set to False if no images, to avoid overriding the all_loaded flag
-        if len(self.image_path_dict) == 0:
-            self.existing_loaded = False
-        elif len(self.image_path_dict) == counter:
-            self.existing_loaded = True
-        else:
-            self.existing_loaded = False
+        for img_layer in self.viewer.layers:
+            if isinstance(img_layer, Image):
+                img_path = get_image_layer_path(img_layer)
+                # None for layers with no file behind them, e.g. arrays
+                # added to the viewer directly
+                if img_path is not None:
+                    self._register_path(img_path)
+        # Layers already in the viewer have finished loading, so any image
+        # registered from them is ready to run. False if none, to avoid
+        # overriding the all_loaded flag
+        self.existing_loaded = len(self.image_path_dict) > 0
         # Create a button to select individual images from
         self.img_btn = QPushButton("Select image\nfiles")
         self.img_btn.clicked.connect(self.browse_imgs_files)
@@ -181,7 +172,21 @@ Images can also be opened, or dragged into napari as normal. The selection will 
             # Insert into the overall dict of images and their paths (if path is present)
             # This will be None when we are viewing arrays loaded separately from napari
             if img_path is not None:
-                self._register_path(img_path)
+                shown = [
+                    layer
+                    for layer in self.viewer.layers
+                    if layer is not event.value
+                    and isinstance(layer, Image)
+                    and get_image_layer_path(layer) == img_path
+                ]
+                # Registered even when shown: the other layer's path may have
+                # been refused, and re-registering a selected path is a no-op
+                if self._register_path(img_path) and shown:
+                    # e.g. two files of one dataset dropped, each read as all of it
+                    show_info(
+                        f"Layer '{event.value.name}' shows the same image as "
+                        f"'{shown[0].name}' ({img_path}), so it is segmented once."
+                    )
             # Then update the counts of files (and their types) with the extra image
             self.update_file_count()
             # Switch flag to signify the image has been loaded
@@ -198,7 +203,12 @@ Images can also be opened, or dragged into napari as normal. The selection will 
 
         Returns whether the path was added.
         """
-        key = aiod_io.get_image_id(img_path)
+        try:
+            key = aiod_io.get_image_id(img_path)
+        except ValueError as e:
+            # e.g. a plain folder napari's builtin reader stacked
+            show_info(f"Cannot add {img_path}: {e}")
+            return False
         existing = self.image_path_dict.get(key)
         if existing is not None and existing != img_path:
             show_info(
@@ -222,9 +232,11 @@ Images can also be opened, or dragged into napari as normal. The selection will 
             # is keyed the same way going out as it was coming in
             # (other data will have a source)
             img_path = get_image_layer_path(event.value)
-            # Remove from the list of images
-            if img_path is not None:
-                self.image_path_dict.pop(aiod_io.get_image_id(img_path), None)
+            # Keep the image while another layer still shows it
+            if img_path is not None and find_image_layer(self.viewer, img_path) is None:
+                self.image_path_dict = {
+                    k: v for k, v in self.image_path_dict.items() if v != img_path
+                }
             # Update file count with image removed
             self.update_file_count()
 
@@ -241,8 +253,7 @@ Images can also be opened, or dragged into napari as normal. The selection will 
             "",
         )  # type: ignore
         if fnames != []:
-            self.update_file_count(paths=fnames)
-            self.view_images(imgs_to_load=fnames)
+            self._load_selection(aiod_io.group_images(fnames))
 
     def browse_imgs_dir(self):
         """
@@ -254,9 +265,25 @@ Images can also be opened, or dragged into napari as normal. The selection will 
             self, caption="Select image directory", directory=None
         )
         if result != "":
-            all_paths = list(Path(result).glob("*"))
-            self.update_file_count(paths=all_paths)
-            self.view_images(imgs_to_load=all_paths)
+            self._load_selection(aiod_io.images_in_folder(result))
+
+    def _load_selection(self, groups: aiod_io.ImageGroups):
+        """Load the images a selection holds, and say which files were skipped."""
+        # Hidden files (e.g. .DS_Store) are skipped without a mention
+        skipped = [
+            f"{p.name} ({reason})"
+            for p, reason in groups.skipped.items()
+            if not p.name.startswith(".")
+        ]
+        if skipped:
+            shown = ", ".join(skipped[:5])
+            more = f" and {len(skipped) - 5} more" if len(skipped) > 5 else ""
+            show_info(f"Skipped {len(skipped)} file(s): {shown}{more}")
+        # Already-shown images would be staged as pending but never loaded,
+        # so they'd stay counted after their layer is removed
+        to_load = [p for p in groups.images if find_image_layer(self.viewer, p) is None]
+        self.update_file_count(paths=to_load)
+        self.view_images(imgs_to_load=to_load)
 
     def view_images(self, imgs_to_load: list[Path | str] | None = None):
         """
@@ -304,14 +331,18 @@ Images can also be opened, or dragged into napari as normal. The selection will 
 
         # Load each image in a separate thread, connecting error handler per-worker
         # so we know which path failed and can clean up _pending_paths accurately.
+        # Handlers go in _connect, which also starts the worker: an errored
+        # handler connected later would leave thread_worker's own re-raise in
+        # place, and the user would see each error twice
         for fpath in imgs_to_load:
-            worker = _load_image(fpath)
-            worker.returned.connect(self._add_image)
-            worker.finished.connect(self._finished_loading)
-            worker.errored.connect(
-                lambda exc, p=Path(fpath): self._on_load_error(exc, p)
+            _load_image(
+                fpath,
+                _connect={
+                    "returned": self._add_image,
+                    "finished": self._finished_loading,
+                    "errored": lambda exc, p=Path(fpath): self._on_load_error(exc, p),
+                },
             )
-            worker.start()
         # NOTE: This does not work well for a directory of large images on a remote directory
         # But that would trigger loading GBs into memory over network, which is...undesirable
         self.loading_txt = f" (loading {len(imgs_to_load)} image{'s' if len(imgs_to_load) > 1 else ''}...)"
@@ -329,7 +360,6 @@ Images can also be opened, or dragged into napari as normal. The selection will 
             # Move from pending to confirmed-loaded, only once the layer is
             # actually in the viewer
             self._pending_paths.pop(aiod_io.get_image_id(fpath), None)
-            self._register_path(fpath)
         except Exception as e:
             self._on_load_error(e, fpath)
 
@@ -399,6 +429,7 @@ Images can also be opened, or dragged into napari as normal. The selection will 
                 continue
             new_dims = Dimensions(axes, layer.data.shape)
             layer.metadata["dimensions"] = new_dims
+            layer.metadata[AXES_KEY] = axes
             if feedback_dims is None:
                 feedback_dims = new_dims
             patched += 1
@@ -488,9 +519,7 @@ Images can also be opened, or dragged into napari as normal. The selection will 
         return {"img_paths": img_paths}
 
     def load_config(self, config):
-        img_paths = config["img_paths"]
-        self.update_file_count(paths=img_paths)
-        self.view_images(imgs_to_load=img_paths)
+        self._load_selection(aiod_io.group_images(config["img_paths"]))
 
     def specify_url(self):
         """

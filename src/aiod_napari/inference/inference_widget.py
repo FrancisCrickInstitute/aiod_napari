@@ -31,6 +31,7 @@ from aiod_napari.utils import (
     calc_param_hash,
     find_image_layer,
     get_image_layer_path,
+    get_layer_axes,
     require_image_layer,
     short_hash,
 )
@@ -212,9 +213,7 @@ Run segmentation/inference on selected images using one of the available pre-tra
                 # Expand the mask to match the image's full ndim by inserting
                 # singleton dims at non-spatial positions (e.g. ZYX → ZCYX
                 # gives (Z,Y,X) → (Z,1,Y,X)) so napari aligns axes correctly.
-                mask_data = self._expand_mask_to_img_dims(
-                    mask_data, img_layer, img_metadata
-                )
+                mask_data = self._expand_mask_to_img_dims(mask_data, img_layer)
                 # Check if the mask layer already exists
                 if layer_name in self.viewer.layers:
                     # If so, update the data just to make sure & ensure visible
@@ -238,22 +237,10 @@ Run segmentation/inference on selected images using one of the available pre-tra
                 # If the associated image is present, use its shape
                 # Get ndim of the layer (this accounts for RGB)
                 ndim = img_layer.ndim
-                # Fetch axes metadata early; used for both img_shape and
-                # mask_scale so that any ordering (CZYX, ZCYX, ZYX, CYX, YX,
-                # …) is handled correctly without positional assumptions.
-                _dims = img_metadata.get("dimensions", None)
                 _spatial = frozenset("ZYX")
-                # _dims.order is the FULL standard bioio order (e.g. "TCZYX"),
-                # but the image data was loaded with only the *present* dims
-                # (those with size > 1, e.g. "YX" for a 2D image or "ZYX" for
-                # a 3D one). Using the full order in zip() would pair leading
-                # non-spatial dims (T, C) with the data axes, yielding an
-                # empty img_shape for 2D images. Filter to present dims only.
-                _data_order = (
-                    "".join(d for d in _dims.order if getattr(_dims, d, 1) > 1)
-                    if _dims is not None and hasattr(_dims, "order")
-                    else None
-                )
+                # The axes of the layer's data, which can differ from the
+                # image's full dimension order (e.g. "YX" data, "TCZYX" order)
+                _data_order = get_layer_axes(img_layer)
                 # Determine the spatial-only shape for the mask placeholder.
                 # Instance segmentation models return spatial-only outputs
                 # even when the input has one or more channel dimensions.
@@ -535,12 +522,11 @@ Run segmentation/inference on selected images using one of the available pre-tra
         self,
         mask_arr: np.ndarray,
         img_layer,
-        img_metadata: dict,
     ) -> np.ndarray:
         """Expand a spatial-only mask to match the full ndim of the image layer.
 
-        Inserts singleton dimensions at the positions of non-spatial axes using
-        the axes order recorded in ``img_metadata["dimensions"].order``.
+        Inserts singleton dimensions at the positions of the layer's
+        non-spatial axes (see get_layer_axes).
 
         Example: ZYX mask (75, 75, 75) + ZCYX image → (75, 1, 75, 75), so that
         napari aligns the Z slider correctly rather than using trailing-dim padding
@@ -555,17 +541,12 @@ Run segmentation/inference on selected images using one of the available pre-tra
         Returns the mask unchanged when axes metadata is unavailable, when the
         mask already matches the image ndim, or for RGB images.
         """
-        _dims = img_metadata.get("dimensions")
+        axes = get_layer_axes(img_layer)
         _spatial = frozenset("ZYX")
-        if (
-            img_layer.rgb
-            or _dims is None
-            or not hasattr(_dims, "order")
-            or mask_arr.ndim >= img_layer.ndim
-        ):
+        if img_layer.rgb or axes is None or mask_arr.ndim >= img_layer.ndim:
             return mask_arr
         result = mask_arr
-        for pos, dim_char in enumerate(_dims.order):
+        for pos, dim_char in enumerate(axes):
             if dim_char not in _spatial:
                 result = np.expand_dims(result, axis=pos)
         return result
@@ -614,21 +595,13 @@ Run segmentation/inference on selected images using one of the available pre-tra
             # (e.g. (nz,ny,nx) → (nz,1,ny,nx) for a ZCYX image) so the
             # assignment index and the array shape are consistent.
             _img_layer_ref = find_image_layer(self.viewer, img_path)
-            _img_layer_meta = (
-                (_img_layer_ref.metadata or {}) if _img_layer_ref is not None else {}
-            )
+            _axes = None
             if _img_layer_ref is not None:
-                mask_arr = self._expand_mask_to_img_dims(
-                    mask_arr, _img_layer_ref, _img_layer_meta
-                )
-            _dims_meta = _img_layer_meta.get("dimensions", None)
+                mask_arr = self._expand_mask_to_img_dims(mask_arr, _img_layer_ref)
+                _axes = get_layer_axes(_img_layer_ref)
             # Insert mask data using the correct per-axis index tuple so that
             # non-spatial singleton dims are addressed with slice(None).
-            if (
-                _dims_meta is not None
-                and hasattr(_dims_meta, "order")
-                and label_layer.ndim == len(_dims_meta.order)
-            ):
+            if _axes is not None and label_layer.ndim == len(_axes):
                 idx = tuple(
                     slice(start_z, end_z)
                     if c == "Z"
@@ -637,7 +610,7 @@ Run segmentation/inference on selected images using one of the available pre-tra
                     else slice(start_x, end_x)
                     if c == "X"
                     else slice(None)
-                    for c in _dims_meta.order
+                    for c in _axes
                 )
             elif label_layer.ndim >= 3:
                 idx = (
@@ -674,13 +647,8 @@ Run segmentation/inference on selected images using one of the available pre-tra
             self.viewer.layers.move_multiple(idxs, -1)
             # Switch viewer to latest Z slice, using the correct viewer dim for Z.
             if end_z > start_z:
-                if (
-                    _dims_meta is not None
-                    and hasattr(_dims_meta, "order")
-                    and "Z" in _dims_meta.order
-                    and end_z - 1 > 0
-                ):
-                    self.viewer.dims.set_point(_dims_meta.order.index("Z"), end_z - 1)
+                if _axes is not None and "Z" in _axes and end_z - 1 > 0:
+                    self.viewer.dims.set_point(_axes.index("Z"), end_z - 1)
                 else:
                     self.viewer.dims.set_point(0, end_z - 1)
             # Insert the slice number into tracker for the progress bar
@@ -712,13 +680,8 @@ Run segmentation/inference on selected images using one of the available pre-tra
             # Expand to image ndim (e.g. ZYX → Z1YX for ZCYX) so napari aligns
             # the mask's Z axis with the image's Z axis rather than its C axis.
             _img_layer_ref = find_image_layer(self.viewer, img_dict["img_path"])
-            _img_layer_meta = (
-                (_img_layer_ref.metadata or {}) if _img_layer_ref is not None else {}
-            )
             if _img_layer_ref is not None:
-                mask_arr = self._expand_mask_to_img_dims(
-                    mask_arr, _img_layer_ref, _img_layer_meta
-                )
+                mask_arr = self._expand_mask_to_img_dims(mask_arr, _img_layer_ref)
             # Insert mask data
             label_layer = self.viewer.layers[mask_layer_name]
             # Recreate the layer if shape changed after expansion.

@@ -4,50 +4,31 @@ from pathlib import Path
 
 import aiod_utils.io
 import aiod_utils.rle
-from bioio import BioImage
 from bioio_base.dimensions import DEFAULT_DIMENSION_ORDER_WITH_SAMPLES
-from bioio_base.exceptions import UnsupportedFileFormatError
 from bioio_base.reader import Reader
 
-
-def safe_image_id(path: str | Path) -> aiod_utils.io.ImageId:
-    """
-    ImageId for an image we can already read, tolerating extensions that
-    `get_image_id` cannot resolve.
-
-    bioio's bioformats fallback reads a long tail of formats that no installed
-    reader plugin advertises, so a file can load fine yet have an extension
-    `get_image_id` rejects. Naming a layer is not worth failing the load over,
-    hence falling back to pathlib's single-suffix split there.
-    """
-    try:
-        return aiod_utils.io.get_image_id(path)
-    except ValueError:
-        path = Path(path)
-        return aiod_utils.io.ImageId(stem=path.stem, ext=path.suffix)
+# Layer metadata key for the file that stands for the whole image a layer
+# shows, which is what the image is keyed and run by. Usually the file read,
+# but e.g. a binary-only OME-TIFF member reads as its entire fileset, so the
+# fileset's companion stands for it
+ENTRY_POINT_KEY = "fileset_entry_point"
+# Layer metadata key for the axis letters of the layer's data (e.g. "CZYX").
+# Readers differ on size-1 axes (Bio-Formats keeps T=1, others drop it), so
+# they can't be inferred from the image's dimensions
+AXES_KEY = "axes"
 
 
 def get_bioio_reader(path: str | Path):
-    # Check if bioio can read this
+    # resolve_reader is the only detection to use: bioio's own would probe
+    # Bio-Formats for files aiod_utils deliberately excludes (e.g. CSVs, which
+    # the catch-all filename pattern hands us too)
     try:
-        reader, plugin = aiod_utils.io._guess_reader(path), None
-        if reader is None:
-            # Run more exhaustive check for any compatible available reader
-            plugin = BioImage.determine_plugin(path)
-            if plugin is None:
-                # No plugin can handle this file
-                return None
-        # INFO: this reduces redundancy, as BioImage.__init__() will call determine_plugin() again internally anyway, unless a specific reader is forwarded to BioImage later on.
-        return partial(
-            bioio_reader,
-            bioio_reader_class=reader or plugin.metadata.get_reader(),
-        )
-    except (
-        AttributeError,
-        FileNotFoundError,
-        UnsupportedFileFormatError,
-    ):
+        reader = aiod_utils.io.resolve_reader(path)
+    except FileNotFoundError:
         return None
+    if reader is None:
+        return None
+    return partial(bioio_reader, bioio_reader_class=reader)
 
 
 def bioio_reader(path: str | Path, bioio_reader_class: Reader | None = None):
@@ -70,12 +51,22 @@ def prepare_bioio_as_napari_layer(bioio_img, path):
     # Construct attributes and metadata for the layer object
     # Keys are valid napari Layer constructor arguments
     # on scale values: https://github.com/napari/napari/issues/6968
+    entry_point = aiod_utils.io.fileset_entry_point(path)
+    # A file can read fine yet have no image ID, e.g. a binary-only member
+    # whose companion isn't named .companion.ome, read without Bio-Formats.
+    # Naming the layer is not worth failing the load over
+    try:
+        name = aiod_utils.io.get_image_id(entry_point).stem
+    except ValueError:
+        name = entry_point.stem
     layer_attributes = {
-        "name": safe_image_id(path).stem,
+        "name": name,
         "rgb": aiod_utils.io.guess_rgba(bioio_img),
         "scale": [getattr(bioio_img.scale, d) or 1 for d in dim_order if d != "S"],
         "metadata": {
             "path": path,
+            ENTRY_POINT_KEY: entry_point,
+            AXES_KEY: dim_order,
             "bioio_metadata": {
                 "standard": bioio_img.standard_metadata,
                 "ome": None,
@@ -86,7 +77,9 @@ def prepare_bioio_as_napari_layer(bioio_img, path):
             "dtype": bioio_img.dtype,
         },
     }
-    with contextlib.suppress(NotImplementedError):
+    # OME-Zarr readers raise ValueError when they can't build OME metadata
+    # (e.g. big-endian pixels, non-schema values), which the layer can do without
+    with contextlib.suppress(NotImplementedError, ValueError):
         layer_attributes["metadata"]["bioio_metadata"]["ome"] = bioio_img.ome_metadata
     # NOTE: https://github.com/bioio-devs/bioio/issues/25 issue for adding units
     with contextlib.suppress(NotImplementedError):

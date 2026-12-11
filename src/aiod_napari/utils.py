@@ -24,6 +24,8 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from aiod_napari.io import AXES_KEY, ENTRY_POINT_KEY
+
 # Qt's default link blue is hard to read against napari's dark theme. The colour
 # must be inlined on each anchor: napari's app-wide stylesheet takes precedence
 # over the QPalette.Link role, so setting that on the widget has no effect.
@@ -141,6 +143,10 @@ def get_image_layer_path(img_layer: Image, warn: bool = False) -> Path | None:
     # Skip this if the layer is a result of the Preprocess preview
     if img_layer.metadata.get("preprocess", None):
         return
+    # Set by our reader, and preferred over the file read, so e.g. every
+    # member of a fileset resolves to the same image
+    if (entry_point := img_layer.metadata.get(ENTRY_POINT_KEY)) is not None:
+        return Path(entry_point)
     # Extract from the layer source
     img_path = img_layer.source.path
     # If not there, check the metadata
@@ -157,6 +163,22 @@ def get_image_layer_path(img_layer: Image, warn: bool = False) -> Path | None:
             )
         return
     return Path(img_path)
+
+
+def get_layer_axes(layer) -> str | None:
+    """
+    The axis letters of ``layer.data`` (e.g. "CZYX"), or None if unknown.
+
+    Our reader and the axes override record them. Otherwise they are guessed
+    from the image's dimensions, keeping Y, X and any axis longer than 1.
+    """
+    metadata = layer.metadata or {}
+    axes = metadata.get(AXES_KEY)
+    if axes is None and (dims := metadata.get("dimensions")) is not None:
+        axes = "".join(d for d in dims.order if d in "YX" or getattr(dims, d, 1) > 1)
+    if axes is None or len(axes) != layer.data.ndim:
+        return None
+    return axes
 
 
 def find_image_layer(viewer, img_path: Path) -> Image | None:
