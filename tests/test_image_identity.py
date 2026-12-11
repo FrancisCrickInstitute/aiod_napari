@@ -285,6 +285,19 @@ class TestLayersSharingAnImage:
         assert len(messages) == 1
         assert str(companion) in messages[0]
 
+    def test_members_shown_before_the_widget_opens_are_ready_to_run(
+        self, make_napari_viewer_proxy, binary_only_fileset
+    ):
+        # Both layers register the companion; that must not read as an image
+        # still loading, or run_pipeline waits for a load that never comes
+        members, companion = binary_only_fileset
+        viewer = make_napari_viewer_proxy()
+        for member in members:
+            viewer.add_layer(self.member_layer(member, companion))
+        widget = data_selection.DataWidget(viewer)
+        assert list(widget.image_path_dict.values()) == [companion]
+        assert widget.existing_loaded
+
     def test_image_stays_selected_until_its_last_layer_is_removed(
         self, viewer_and_widget, binary_only_fileset
     ):

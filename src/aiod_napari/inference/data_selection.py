@@ -68,26 +68,17 @@ Images can also be opened, or dragged into napari as normal. The selection will 
         # Paths queued for loading but not yet successfully added to the viewer
         self._pending_paths: dict[aiod_io.ImageId, Path] = {}
         # Do a quick check to see if the user has added any images already
-        counter = 0
-        if self.viewer.layers:
-            for img_layer in self.viewer.layers:
-                if isinstance(img_layer, Image):
-                    img_path = get_image_layer_path(img_layer)
-                    # None for layers with no file behind them, e.g. arrays
-                    # added to the viewer directly
-                    if img_path is None:
-                        continue
-                    if self._register_path(img_path):
-                        counter += 1
-
-        # If all pre-existing image layers have been added, set loaded flag
-        # Set to False if no images, to avoid overriding the all_loaded flag
-        if len(self.image_path_dict) == 0:
-            self.existing_loaded = False
-        elif len(self.image_path_dict) == counter:
-            self.existing_loaded = True
-        else:
-            self.existing_loaded = False
+        for img_layer in self.viewer.layers:
+            if isinstance(img_layer, Image):
+                img_path = get_image_layer_path(img_layer)
+                # None for layers with no file behind them, e.g. arrays
+                # added to the viewer directly
+                if img_path is not None:
+                    self._register_path(img_path)
+        # Layers already in the viewer have finished loading, so any image
+        # registered from them is ready to run. False if none, to avoid
+        # overriding the all_loaded flag
+        self.existing_loaded = len(self.image_path_dict) > 0
         # Create a button to select individual images from
         self.img_btn = QPushButton("Select image\nfiles")
         self.img_btn.clicked.connect(self.browse_imgs_files)
