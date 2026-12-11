@@ -366,7 +366,6 @@ Images can also be opened, or dragged into napari as normal. The selection will 
             # Move from pending to confirmed-loaded, only once the layer is
             # actually in the viewer
             self._pending_paths.pop(aiod_io.get_image_id(fpath), None)
-            self._register_path(fpath)
         except Exception as e:
             self._on_load_error(e, fpath)
 
